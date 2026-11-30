@@ -156,6 +156,14 @@ pub const Window = union(Protocol) {
         }
     }
 
+    /// X11 only: resize the window in whole cells of the active surface.
+    pub fn syncResizeIncrementsX11(self: *Window) void {
+        switch (self.*) {
+            .x11 => |*v| if (comptime build_options.x11) v.syncResizeIncrements(),
+            else => {},
+        }
+    }
+
     pub fn clientSideDecorationEnabled(self: Window) bool {
         return switch (self) {
             inline else => |v| v.clientSideDecorationEnabled(),
