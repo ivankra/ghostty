@@ -5,6 +5,8 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const gl = @import("opengl");
 
+const GL41 = @import("GL41.zig");
+
 const log = std.log.scoped(.opengl);
 
 /// Options for initializing a render pipeline.
@@ -37,7 +39,12 @@ stride: usize,
 
 blending_enabled: bool,
 
+/// Set on OpenGL 4.1 (no 4.3 features).
+gl41: ?GL41,
+
 pub fn init(comptime VertexAttributes: ?type, opts: Options) !Self {
+    if (gl.glad.context.VERSION_4_3 == 0) return GL41.initPipeline(VertexAttributes, opts);
+
     // Load and compile our shaders.
     const program = try gl.Program.createVF(
         opts.vertex_fn,
@@ -66,10 +73,12 @@ pub fn init(comptime VertexAttributes: ?type, opts: Options) !Self {
         .vao = vao,
         .stride = if (VertexAttributes) |VA| @sizeOf(VA) else 0,
         .blending_enabled = opts.blending_enabled,
+        .gl41 = null,
     };
 }
 
 pub fn deinit(self: *const Self) void {
+    if (self.gl41) |gl41| gl41.deinit();
     self.program.destroy();
 }
 

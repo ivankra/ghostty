@@ -108,7 +108,9 @@ pub fn step(self: *Self, s: Step) void {
 
     // Bind 0th buffer as the vertex buffer,
     // and bind the rest as storage buffers.
-    if (s.buffers.len > 0) {
+    if (s.buffers.len > 0) if (s.pipeline.gl41) |gl41| {
+        gl41.bindBuffers(vaobind, s.buffers, s.pipeline.stride) catch return;
+    } else {
         if (s.buffers[0]) |vbo| vaobind.bindVertexBuffer(
             0,
             vbo.id,
@@ -119,7 +121,7 @@ pub fn step(self: *Self, s: Step) void {
         for (s.buffers[1..], 1..) |b, i| if (b) |buf| {
             _ = buf.bindBase(.storage, @intCast(i)) catch return;
         };
-    }
+    };
 
     if (s.pipeline.blending_enabled) {
         gl.enable(gl.c.GL_BLEND) catch return;

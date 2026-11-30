@@ -6,9 +6,16 @@ layout(origin_upper_left) in vec4 gl_FragCoord;
 // Must declare this output for some versions of OpenGL.
 layout(location = 0) out vec4 out_FragColor;
 
+#if __VERSION__ >= 430
 layout(binding = 1, std430) readonly buffer bg_cells {
     uint cells[];
 };
+#define BG_CELL(i) cells[i]
+#else
+// OpenGL 4.1 (see opengl/GL41.zig): a buffer texture.
+uniform usamplerBuffer bg_cells;
+#define BG_CELL(i) texelFetch(bg_cells, int(i)).r
+#endif
 
 vec4 cell_bg() {
     uvec2 grid_size = unpack2u16(grid_size_packed_2u16);
@@ -49,7 +56,7 @@ vec4 cell_bg() {
 
     // Load the color for the cell.
     vec4 cell_color = load_color(
-            unpack4u8(cells[grid_pos.y * grid_size.x + grid_pos.x]),
+            unpack4u8(BG_CELL(grid_pos.y * grid_size.x + grid_pos.x)),
             use_linear_blending
         );
 

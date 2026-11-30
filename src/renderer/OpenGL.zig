@@ -35,9 +35,9 @@ pub const swap_chain_count = 3;
 
 const log = std.log.scoped(.opengl);
 
-/// We require at least OpenGL 4.3
+/// We require at least OpenGL 4.1
 pub const MIN_VERSION_MAJOR = 4;
-pub const MIN_VERSION_MINOR = 3;
+pub const MIN_VERSION_MINOR = 1;
 
 alloc: std.mem.Allocator,
 
@@ -184,11 +184,15 @@ fn prepareContext(getProcAddress: anytype) !void {
         return error.OpenGLOutdated;
     }
 
-    // Enable debug output for the context.
-    try gl.enable(gl.c.GL_DEBUG_OUTPUT);
+    if (gl.glad.context.VERSION_4_3 == 0) {
+        log.warn("OpenGL 4.3 unavailable, using OpenGL 4.1 compatibility mode", .{});
+    }
 
-    // Register our debug message callback with the OpenGL context.
-    gl.glad.context.DebugMessageCallback.?(glDebugMessageCallback, null);
+    // Enable debug output and register debug message callback (OpenGL 4.3+).
+    if (gl.glad.context.DebugMessageCallback) |debugMessageCallback| {
+        try gl.enable(gl.c.GL_DEBUG_OUTPUT);
+        debugMessageCallback(glDebugMessageCallback, null);
+    }
 
     // Enable SRGB framebuffer for linear blending support.
     try gl.enable(gl.c.GL_FRAMEBUFFER_SRGB);
