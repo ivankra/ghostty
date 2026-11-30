@@ -1,7 +1,7 @@
 #include "common.glsl"
 
-layout(binding = 0) uniform sampler2DRect atlas_grayscale;
-layout(binding = 1) uniform sampler2DRect atlas_color;
+uniform sampler2DRect atlas_grayscale;
+uniform sampler2DRect atlas_color;
 
 in CellTextVertexOut {
     flat uint atlas;

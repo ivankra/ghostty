@@ -1,6 +1,6 @@
 #include "common.glsl"
 
-layout(binding = 0) uniform sampler2D image;
+uniform sampler2D image;
 
 layout(location = 0) in float in_opacity;
 layout(location = 1) in uint info;

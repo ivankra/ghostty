@@ -36,9 +36,8 @@ out CellTextVertexOut {
     vec2 tex_coord;
 } out_data;
 
-layout(binding = 1, std430) readonly buffer bg_cells {
-    uint bg_colors[];
-};
+// A buffer texture (OpenGL 4.1 has no storage buffers).
+uniform usamplerBuffer bg_cells;
 
 void main() {
     uvec2 grid_size = unpack2u16(grid_size_packed_2u16);
@@ -117,7 +116,7 @@ void main() {
     out_data.color = load_color(color, true);
     // Get the BG color
     out_data.bg_color = load_color(
-            unpack4u8(bg_colors[grid_pos.y * grid_size.x + grid_pos.x]),
+            unpack4u8(texelFetch(bg_cells, int(grid_pos.y * grid_size.x + grid_pos.x)).r),
             true
         );
     // Blend it with the global bg color

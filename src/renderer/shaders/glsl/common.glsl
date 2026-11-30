@@ -1,4 +1,4 @@
-#version 430 core
+#version 410 core
 
 // These are common definitions to be shared across shaders, the first
 // line of any shader that needs these should be `#include "common.glsl"`.
@@ -11,7 +11,8 @@
 //----------------------------------------------------------------------------//
 // Global Uniforms
 //----------------------------------------------------------------------------//
-layout(binding = 1, std140) uniform Globals {
+// GLSL 4.10 has no layout(binding): Pipeline.zig binds by name.
+layout(std140) uniform Globals {
     uniform mat4 projection_matrix;
     uniform vec2 screen_size;
     uniform vec2 cell_size;

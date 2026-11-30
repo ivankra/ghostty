@@ -4,7 +4,7 @@
 // so as to align with our texture's directionality.
 layout(origin_upper_left) in vec4 gl_FragCoord;
 
-layout(binding = 0) uniform sampler2D image;
+uniform sampler2D image;
 
 flat in vec4 bg_color;
 flat in vec2 offset;

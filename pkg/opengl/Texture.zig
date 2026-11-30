@@ -140,6 +140,12 @@ pub const Binding = struct {
         glad.context.BindTexture.?(@backingInt(b.target), 0);
     }
 
+    /// glTexBuffer: attach a buffer's data store to a bound buffer texture.
+    pub fn buffer(b: Binding, internal_format: c.GLenum, id: c.GLuint) errors.Error!void {
+        glad.context.TexBuffer.?(@backingInt(b.target), internal_format, id);
+        try errors.getError();
+    }
+
     pub fn generateMipmap(b: Binding) void {
         glad.context.GenerateMipmap.?(@backingInt(b.target));
     }
