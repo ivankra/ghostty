@@ -177,6 +177,8 @@ pub const Window = struct {
     app: *App,
     apprt_window: *ApprtWindow,
     x11_surface: *gdk_x11.X11Surface,
+    /// Outlives x11_surface, which is destroyed on unrealize, before deinit.
+    xid: c.Window,
     alloc: Allocator,
 
     blur_region: BlurRegion = .empty,
@@ -204,11 +206,13 @@ pub const Window = struct {
             .alloc = alloc,
             .apprt_window = apprt_window,
             .x11_surface = x11_surface,
+            .xid = x11_surface.getXid(),
         };
     }
 
     pub fn deinit(self: *Window) void {
         self.blur_region.deinit(self.alloc);
+        _ = resize_increments.remove(self.xid);
     }
 
     pub fn resizeEvent(self: *Window) !void {
@@ -218,7 +222,70 @@ pub const Window = struct {
         };
     }
 
+    /// Resize the window in cells of the active surface (window-step-resize)
+    /// with WM_NORMAL_HINTS resize increments, like macOS's contentResizeIncrements.
+    pub fn syncResizeIncrements(self: *Window) void {
+        const gdk_surface = self.apprt_window.as(gtk.Native).getSurface() orelse return;
+        const config = (self.apprt_window.getConfig() orelse return).get();
+        const old = resize_increments.get(self.xid);
+        const new = if (config.@"window-step-resize")
+            // Null until the active surface has a size, e.g. in a new split.
+            computeResizeIncrements(self.apprt_window, gdk_surface, old) orelse return
+        else
+            null;
+        if (std.meta.eql(old, new)) return;
+
+        if (new) |v| {
+            resize_increments.put(std.heap.c_allocator, self.xid, v) catch return;
+        } else {
+            _ = resize_increments.remove(self.xid);
+        }
+
+        // GDK rewrites WM_NORMAL_HINTS on layout, adding ours (see below).
+        gdk_surface.requestLayout();
+    }
+
+    fn computeResizeIncrements(
+        apprt_window: *ApprtWindow,
+        gdk_surface: *gdk.Surface,
+        old: ?ResizeIncrements,
+    ) ?ResizeIncrements {
+        const surface = apprt_window.getActiveSurface() orelse return null;
+        const size = (surface.core() orelse return null).size;
+        if (size.cell.width == 0 or size.cell.height == 0) return null;
+
+        // WMs apply new hints right away, rounding the window down to fit, so
+        // only change them with the cell size, and then to fit the window.
+        // Like macOS, it then steps in cells from its current size (with any
+        // number of splits) instead of snapping to the grid. Mutter and KWin
+        // still shrink CSD windows on unmaximize: we could drop the hints
+        // while maximized and re-add them on a timer.
+        const width_inc: c_int = @intCast(size.cell.width);
+        const height_inc: c_int = @intCast(size.cell.height);
+        if (old) |v| {
+            if (v.width_inc == width_inc and v.height_inc == height_inc) return v;
+        }
+
+        // Base size: everything but the active surface's cells.
+        const scale = gdk_surface.getScaleFactor();
+        const grid = size.grid();
+        const base_width = gdk_surface.getWidth() * scale -
+            @as(c_int, @intCast(grid.columns * size.cell.width));
+        const base_height = gdk_surface.getHeight() * scale -
+            @as(c_int, @intCast(grid.rows * size.cell.height));
+        if (base_width < 0 or base_height < 0) return null; // Mid-layout.
+
+        return .{
+            .base_width = base_width,
+            .base_height = base_height,
+            .width_inc = width_inc,
+            .height_inc = height_inc,
+        };
+    }
+
     pub fn syncAppearance(self: *Window) !void {
+        self.syncResizeIncrements();
+
         // The user could have toggled between CSDs and SSDs,
         // therefore we need to recalculate the blur region offset.
         self.syncBlur() catch |err| {
@@ -426,6 +493,65 @@ pub const Window = struct {
         if (status == 0) return error.RequestFailed;
     }
 };
+
+/// WM_NORMAL_HINTS base size and resize increment, in pixels.
+const ResizeIncrements = struct {
+    base_width: c_int,
+    base_height: c_int,
+    width_inc: c_int,
+    height_inc: c_int,
+};
+
+/// Our windows' resize increments by XID. GTK main thread only.
+var resize_increments: std.AutoHashMapUnmanaged(c.Window, ResizeIncrements) = .empty;
+
+const XSetWMNormalHintsFn = *const fn (
+    ?*c.Display,
+    c.Window,
+    *const c.XSizeHints,
+) callconv(.c) void;
+var real_set_wm_normal_hints: ?XSetWMNormalHintsFn = null;
+var real_set_wm_normal_hints_missing = false;
+
+/// From dlfcn.h: (void *)-1 on glibc and FreeBSD. Missing in std.c.
+const RTLD_NEXT: ?*anyopaque = @ptrFromInt(std.math.maxInt(usize));
+
+comptime {
+    if (builtin.output_mode != .Exe or builtin.link_mode != .dynamic)
+        @compileError("XSetWMNormalHints override needs a dynamically linked executable");
+}
+
+/// Adds our resize increments to GDK's WM_NORMAL_HINTS. GTK 4 has no API for
+/// them, and GDK rewrites the whole property on nearly every layout, so ours
+/// can't be set separately. This overrides libX11's function (the executable's
+/// symbols win over its libraries') and calls the real one via
+/// dlsym(RTLD_NEXT). Relies on GDK calling it and libX11 linked dynamically.
+export fn XSetWMNormalHints(
+    display: ?*c.Display,
+    window: c.Window,
+    hints: *const c.XSizeHints,
+) callconv(.c) void {
+    var merged = hints.*;
+    if (resize_increments.get(window)) |inc| {
+        merged.flags |= c.PResizeInc | c.PBaseSize;
+        merged.width_inc = inc.width_inc;
+        merged.height_inc = inc.height_inc;
+        merged.base_width = inc.base_width;
+        merged.base_height = inc.base_height;
+    }
+
+    const real = real_set_wm_normal_hints orelse real: {
+        const sym = std.c.dlsym(RTLD_NEXT, "XSetWMNormalHints") orelse {
+            if (!real_set_wm_normal_hints_missing) log.err("XSetWMNormalHints not found", .{});
+            real_set_wm_normal_hints_missing = true;
+            return;
+        };
+        const f: XSetWMNormalHintsFn = @ptrCast(@alignCast(sym));
+        real_set_wm_normal_hints = f;
+        break :real f;
+    };
+    real(display, window, &merged);
+}
 
 const X11Error = error{
     RequestFailed,

@@ -2258,6 +2258,13 @@ pub const Surface = extern struct {
     pub fn setCellSize(self: *Self, width: u32, height: u32) void {
         self.private().cell_size = .{ .width = width, .height = height };
         self.syncSplitMinSize();
+        self.syncResizeIncrements();
+    }
+
+    /// The window's resize increments follow its active surface's size.
+    fn syncResizeIncrements(self: *Self) void {
+        const window = ext.getAncestor(Window, self.as(gtk.Widget)) orelse return;
+        window.winproto().syncResizeIncrements();
     }
 
     /// Update the smallest size that this surface can be resized to within
@@ -2875,6 +2882,7 @@ pub const Surface = extern struct {
 
     fn ecFocusEnter(_: *gtk.EventControllerFocus, self: *Self) callconv(.c) void {
         self.updateFocus(true);
+        self.syncResizeIncrements();
     }
 
     fn ecFocusLeave(_: *gtk.EventControllerFocus, self: *Self) callconv(.c) void {
@@ -3533,6 +3541,7 @@ pub const Surface = extern struct {
                 surface.sizeCallback(new_size) catch |err| {
                     log.warn("error in size callback err={}", .{err});
                 };
+                self.syncResizeIncrements();
                 // Setup our resize overlay if configured
                 self.resizeOverlaySchedule();
             }
@@ -3644,6 +3653,10 @@ pub const Surface = extern struct {
         );
 
         self.updateFocus(priv.focused);
+
+        // The cell size was reported from inside surface.init (via setCellSize),
+        // when priv.core_surface was still null, so sync the resize increments now.
+        self.syncResizeIncrements();
     }
 
     fn resizeOverlaySchedule(self: *Self) void {

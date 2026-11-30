@@ -2300,8 +2300,9 @@ keybind: Keybinds = .{},
 @"window-save-state": WindowSaveState = .default,
 
 /// Resize the window in discrete increments of the focused surface's cell size.
-/// If this is disabled, surfaces are resized in pixel increments. Currently
-/// only supported on macOS.
+/// If this is disabled, surfaces are resized in pixel increments. Supported
+/// on macOS and X11 (if the window manager honors resize increments), but not
+/// on Wayland.
 @"window-step-resize": bool = false,
 
 /// The position where new tabs are created. Valid values:

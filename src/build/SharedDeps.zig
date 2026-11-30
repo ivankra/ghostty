@@ -751,6 +751,7 @@ fn addGtk(
         try translate_c.addImportToModule(b, "x11_c", step.root_module, .{
             .source = .{ .includes = .{ .files = &.{
                 .{ .path = "X11/Xlib.h" },
+                .{ .path = "X11/Xutil.h" },
                 .{ .path = "X11/Xatom.h" },
                 .{ .path = "X11/XKBlib.h" },
             } } },
