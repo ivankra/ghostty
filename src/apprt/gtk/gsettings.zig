@@ -4,12 +4,14 @@ const gobject = @import("gobject");
 
 /// GTK Settings keys with well-defined types.
 pub const Key = enum {
+    @"gtk-dnd-drag-threshold",
     @"gtk-enable-primary-paste",
     @"gtk-xft-dpi",
     @"gtk-font-name",
 
     fn Type(comptime self: Key) type {
         return switch (self) {
+            .@"gtk-dnd-drag-threshold" => c_int,
             .@"gtk-enable-primary-paste" => bool,
             .@"gtk-xft-dpi" => c_int,
             .@"gtk-font-name" => []const u8,

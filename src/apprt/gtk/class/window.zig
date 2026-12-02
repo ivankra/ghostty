@@ -15,6 +15,7 @@ const TitlebarStyle = configpkg.Config.GtkTitlebarStyle;
 const input = @import("../../../input.zig");
 const CoreSurface = @import("../../../Surface.zig");
 const ext = @import("../ext.zig");
+const gsettings = @import("../gsettings.zig");
 const gtk_version = @import("../gtk_version.zig");
 const gresource = @import("../build/gresource.zig");
 const winprotopkg = @import("../winproto.zig");
@@ -362,6 +363,19 @@ pub const Window = extern struct {
 
         // Initialize our actions
         self.initActionMap();
+
+        // With only one tab, let the window be dragged by it. GTK_PHASE_CAPTURE
+        // lets the tab bar see the drag before the tab inside it claims it.
+        const tab_drag = gtk.GestureDrag.new();
+        tab_drag.as(gtk.EventController).setPropagationPhase(.capture);
+        _ = gtk.GestureDrag.signals.drag_update.connect(
+            tab_drag,
+            *Self,
+            tabBarDragUpdate,
+            self,
+            .{},
+        );
+        priv.tab_bar.as(gtk.Widget).addController(tab_drag.as(gtk.EventController));
 
         // Start states based on config.
         if (config.maximize) self.as(gtk.Window).maximize();
@@ -1857,6 +1871,47 @@ pub const Window = extern struct {
             self.as(gtk.Window).close();
         }
     }
+
+    /// With only one tab in a tabs titlebar, move the window when the tab is
+    /// dragged, instead of letting libadwaita start a reorder that does nothing.
+    fn tabBarDragUpdate(
+        gesture: *gtk.GestureDrag,
+        offset_x: f64,
+        offset_y: f64,
+        self: *Self,
+    ) callconv(.c) void {
+        const priv = self.private();
+        if (self.getTitlebarStyle() != .tabs or priv.tab_view.getNPages() != 1) return;
+
+        // Same check as libadwaita's reorder, on the unrounded offsets, so we
+        // claim the drag on the same event it would. dragCheckThreshold
+        // takes ints, which would let libadwaita claim slow drags first.
+        const threshold: f64 = @floatFromInt(
+            gsettings.get(.@"gtk-dnd-drag-threshold") orelse 8,
+        );
+        if (@abs(offset_x) <= threshold and @abs(offset_y) <= threshold) return;
+
+        const event = gesture.as(gtk.EventController).getCurrentEvent() orelse return;
+        const surface = event.getSurface() orelse return;
+        const toplevel = gobject.ext.cast(gdk.Toplevel, surface) orelse return;
+        const device = event.getDevice() orelse return;
+        var x: f64 = 0;
+        var y: f64 = 0;
+        if (event.getPosition(&x, &y) == 0) return;
+
+        // Like GtkWindowHandle, leave fullscreen and move from the drag start.
+        _ = gesture.as(gtk.Gesture).setState(.claimed);
+        self.as(gtk.Window).unfullscreen();
+        toplevel.beginMove(
+            device,
+            gdk.BUTTON_PRIMARY,
+            x - offset_x,
+            y - offset_y,
+            event.getTime(),
+        );
+        gesture.as(gtk.EventController).reset();
+    }
+
     fn setupTabMenu(
         _: *adw.TabView,
         page: ?*adw.TabPage,
