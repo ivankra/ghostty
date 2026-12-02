@@ -35,9 +35,9 @@ pub const swap_chain_count = 3;
 
 const log = std.log.scoped(.opengl);
 
-/// We require at least OpenGL 4.1
-pub const MIN_VERSION_MAJOR = 4;
-pub const MIN_VERSION_MINOR = 1;
+/// We require at least OpenGL 3.3
+pub const MIN_VERSION_MAJOR = 3;
+pub const MIN_VERSION_MINOR = 3;
 
 alloc: std.mem.Allocator,
 

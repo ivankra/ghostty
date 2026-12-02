@@ -37,14 +37,14 @@ stride: usize,
 
 blending_enabled: bool,
 
-/// Vertex attributes, set up per draw for the vertex buffer: OpenGL 4.1 has
+/// Vertex attributes, set up per draw for the vertex buffer: OpenGL 3.3 has
 /// no separate vertex buffer bindings, and attribute pointers capture the
 /// buffer bound when they're set.
 attributes: []const Attribute,
 divisor: gl.c.GLuint,
 
 /// Texture for the storage buffer, on texture unit `buffer_texture_unit`:
-/// OpenGL 4.1 has no storage buffers.
+/// OpenGL 3.3 has no storage buffers.
 buffer_texture: gl.Texture,
 
 const buffer_texture_unit = 4;
@@ -128,7 +128,7 @@ pub fn bindBuffers(
 }
 
 /// Binds the uniform block and samplers that our shaders and custom shaders
-/// use by name (GLSL 4.10 has no layout(binding)), to the indices
+/// use by name (GLSL 3.30 has no layout(binding)), to the indices
 /// RenderPass binds them at.
 fn bindNames(program: gl.Program) !void {
     if (program.uniformBlockIndex("Globals")) |index| {

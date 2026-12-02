@@ -259,8 +259,8 @@ pub fn mslFromSpv(alloc: Allocator, spv: []const u8) ![:0]const u8 {
 
 /// Convert SPIR-V binary to GLSL.
 pub fn glslFromSpv(alloc: Allocator, spv: []const u8) ![:0]const u8 {
-    // OpenGL 4.1, without layout(binding): Pipeline.zig binds by name.
-    const GLSL_VERSION = 410;
+    // OpenGL 3.3, without layout(binding): Pipeline.zig binds by name.
+    const GLSL_VERSION = 330;
 
     const c = spvcross.c;
     return try spvCross(alloc, c.SPVC_BACKEND_GLSL, spv, (struct {
@@ -496,7 +496,7 @@ test "shadertoy to glsl" {
 
     // log.warn("glsl={s}", .{glsl});
 
-    try testing.expect(std.mem.startsWith(u8, glsl, "#version 410"));
+    try testing.expect(std.mem.startsWith(u8, glsl, "#version 330"));
     try testing.expect(std.mem.indexOf(u8, glsl, "binding") == null);
 }
 
