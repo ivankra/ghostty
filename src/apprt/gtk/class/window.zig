@@ -363,6 +363,26 @@ pub const Window = extern struct {
         // Initialize our actions
         self.initActionMap();
 
+        // With only one tab, let the window be dragged by it. GTK_PHASE_CAPTURE
+        // lets the tab bar see the press before the tab inside it does.
+        const tab_drag = gtk.GestureDrag.new();
+        tab_drag.as(gtk.EventController).setPropagationPhase(.capture);
+        _ = gtk.GestureDrag.signals.drag_begin.connect(
+            tab_drag,
+            *Self,
+            tabBarDragBegin,
+            self,
+            .{},
+        );
+        _ = gtk.GestureDrag.signals.drag_update.connect(
+            tab_drag,
+            *Self,
+            tabBarDragUpdate,
+            self,
+            .{},
+        );
+        priv.tab_bar.as(gtk.Widget).addController(tab_drag.as(gtk.EventController));
+
         // Start states based on config.
         if (config.maximize) self.as(gtk.Window).maximize();
         if (config.fullscreen != .false) self.as(gtk.Window).fullscreen();
@@ -1857,6 +1877,62 @@ pub const Window = extern struct {
             self.as(gtk.Window).close();
         }
     }
+
+    /// With only one tab in a tabs titlebar, claim presses on it, except on its
+    /// buttons, so that dragging it moves the window. Claim them as they land:
+    /// once the tab is too narrow for its close button, libadwaita keeps the
+    /// drag.
+    fn tabBarDragBegin(
+        gesture: *gtk.GestureDrag,
+        x: f64,
+        y: f64,
+        self: *Self,
+    ) callconv(.c) void {
+        const priv = self.private();
+        const tab_bar = priv.tab_bar.as(gtk.Widget);
+        var claim = self.getTitlebarStyle() == .tabs and priv.tab_view.getNPages() == 1;
+        var widget = tab_bar.pick(x, y, .{});
+        while (widget) |w| : (widget = w.getParent()) {
+            if (w == tab_bar) break;
+            if (gobject.ext.isA(w, gtk.Button)) claim = false;
+        }
+        _ = gesture.as(gtk.Gesture).setState(if (claim) .claimed else .denied);
+    }
+
+    /// Moves the window once a claimed press is dragged far enough.
+    fn tabBarDragUpdate(
+        gesture: *gtk.GestureDrag,
+        offset_x: f64,
+        offset_y: f64,
+        self: *Self,
+    ) callconv(.c) void {
+        if (self.private().tab_bar.as(gtk.Widget).dragCheckThreshold(
+            0,
+            0,
+            @intFromFloat(offset_x),
+            @intFromFloat(offset_y),
+        ) == 0) return;
+
+        const event = gesture.as(gtk.EventController).getCurrentEvent() orelse return;
+        const surface = event.getSurface() orelse return;
+        const toplevel = gobject.ext.cast(gdk.Toplevel, surface) orelse return;
+        const device = event.getDevice() orelse return;
+        var x: f64 = 0;
+        var y: f64 = 0;
+        if (event.getPosition(&x, &y) == 0) return;
+
+        // Like GtkWindowHandle, leave fullscreen and move from the drag start.
+        self.as(gtk.Window).unfullscreen();
+        toplevel.beginMove(
+            device,
+            gdk.BUTTON_PRIMARY,
+            x - offset_x,
+            y - offset_y,
+            event.getTime(),
+        );
+        gesture.as(gtk.EventController).reset();
+    }
+
     fn setupTabMenu(
         _: *adw.TabView,
         page: ?*adw.TabPage,
