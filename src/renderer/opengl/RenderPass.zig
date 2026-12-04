@@ -106,20 +106,8 @@ pub fn step(self: *Self, s: Step) void {
         _ = sampler.sampler.bind(@intCast(i)) catch return;
     };
 
-    // Bind 0th buffer as the vertex buffer,
-    // and bind the rest as storage buffers.
-    if (s.buffers.len > 0) {
-        if (s.buffers[0]) |vbo| vaobind.bindVertexBuffer(
-            0,
-            vbo.id,
-            0,
-            @intCast(s.pipeline.stride),
-        ) catch return;
-
-        for (s.buffers[1..], 1..) |b, i| if (b) |buf| {
-            _ = buf.bindBase(.storage, @intCast(i)) catch return;
-        };
-    }
+    // Bind 0th buffer as the vertex buffer and 1st as the storage buffer.
+    if (s.buffers.len > 0) s.pipeline.bindBuffers(vaobind, s.buffers) catch return;
 
     if (s.pipeline.blending_enabled) {
         gl.enable(gl.c.GL_BLEND) catch return;

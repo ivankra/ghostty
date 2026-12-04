@@ -1,7 +1,7 @@
 #include "common.glsl"
 
-layout(binding = 0) uniform sampler2DRect atlas_grayscale;
-layout(binding = 1) uniform sampler2DRect atlas_color;
+uniform sampler2DRect atlas_grayscale;
+uniform sampler2DRect atlas_color;
 
 in CellTextVertexOut {
     flat uint atlas;
@@ -18,8 +18,8 @@ const uint ATLAS_COLOR = 1u;
 layout(location = 0) out vec4 out_FragColor;
 
 void main() {
-    bool use_linear_blending = (bools & USE_LINEAR_BLENDING) != 0;
-    bool use_linear_correction = (bools & USE_LINEAR_CORRECTION) != 0;
+    bool use_linear_blending = (bools & USE_LINEAR_BLENDING) != 0u;
+    bool use_linear_correction = (bools & USE_LINEAR_CORRECTION) != 0u;
 
     switch (in_data.atlas) {
         default:

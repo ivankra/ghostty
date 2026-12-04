@@ -4,7 +4,7 @@
 // so as to align with our texture's directionality.
 layout(origin_upper_left) in vec4 gl_FragCoord;
 
-layout(binding = 0) uniform sampler2D image;
+uniform sampler2D image;
 
 flat in vec4 bg_color;
 flat in vec2 offset;
@@ -15,7 +15,7 @@ flat in uint repeat;
 layout(location = 0) out vec4 out_FragColor;
 
 void main() {
-    bool use_linear_blending = (bools & USE_LINEAR_BLENDING) != 0;
+    bool use_linear_blending = (bools & USE_LINEAR_BLENDING) != 0u;
 
     // Our texture coordinate is based on the screen position, offset by the
     // dest rect origin, and scaled by the ratio between the dest rect size
@@ -26,7 +26,7 @@ void main() {
     vec2 tex_size = textureSize(image, 0);
 
     // If we need to repeat the texture, wrap the coordinates.
-    if (repeat != 0) {
+    if (repeat != 0u) {
         tex_coord = mod(mod(tex_coord, tex_size) + tex_size, tex_size);
     }
 
