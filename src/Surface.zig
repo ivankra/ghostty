@@ -318,7 +318,7 @@ const DerivedConfig = struct {
     middle_click_action: configpkg.MiddleClickAction,
     confirm_close_surface: configpkg.ConfirmCloseSurface,
     cursor_click_to_move: bool,
-    desktop_notifications: bool,
+    desktop_notifications: configpkg.Config.DesktopNotifications,
     font: font.SharedGridSet.DerivedConfig,
     mouse_interval: u64,
     mouse_hide_while_typing: bool,
@@ -1141,9 +1141,13 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
         .child_exited => |v| self.childExited(v),
 
         .desktop_notification => |notification| {
-            if (!self.config.desktop_notifications) {
-                log.info("application attempted to display a desktop notification, but 'desktop-notifications' is disabled", .{});
-                return;
+            switch (self.config.desktop_notifications) {
+                .never => {
+                    log.info("application attempted to display a desktop notification, but 'desktop-notifications' is disabled", .{});
+                    return;
+                },
+                .unfocused => if (self.focused) return,
+                .always => {},
             }
 
             const title = std.mem.sliceTo(&notification.title, 0);
