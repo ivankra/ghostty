@@ -150,6 +150,14 @@ pub const Window = union(Protocol) {
         }
     }
 
+    /// X11 only: resize the window in whole cells of the active surface.
+    pub fn syncResizeIncrements(self: *Window) void {
+        switch (self.*) {
+            .x11 => |*v| if (comptime build_options.x11) v.syncResizeIncrements(),
+            else => {},
+        }
+    }
+
     pub fn syncAppearance(self: *Window) !void {
         switch (self.*) {
             inline else => |*v| try v.syncAppearance(),

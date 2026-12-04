@@ -1197,10 +1197,10 @@ command: ?Command = null,
 /// Controls when command finished notifications are sent. There are
 /// three options:
 ///
-/// * `never` - Never send notifications (the default).
+/// * `never` (or `false`) - Never send notifications (the default).
 /// * `unfocused` - Only send notifications if the surface that the command is
 ///   running in is not focused.
-/// * `always` - Always send notifications.
+/// * `always` (or `true`) - Always send notifications.
 ///
 /// Command finished notifications requires that either shell integration is
 /// enabled, or that your shell sends OSC 133 escape sequences to mark the start
@@ -2300,8 +2300,9 @@ keybind: Keybinds = .{},
 @"window-save-state": WindowSaveState = .default,
 
 /// Resize the window in discrete increments of the focused surface's cell size.
-/// If this is disabled, surfaces are resized in pixel increments. Currently
-/// only supported on macOS.
+/// If this is disabled, surfaces are resized in pixel increments. Supported
+/// on macOS and X11 (if the window manager honors resize increments), but not
+/// on Wayland.
 @"window-step-resize": bool = false,
 
 /// The position where new tabs are created. Valid values:
@@ -3891,9 +3892,14 @@ else
 /// Available since: 1.1.0
 @"gtk-custom-css": RepeatablePath = .{},
 
-/// If `true` (default), applications running in the terminal can show desktop
+/// Controls when applications running in the terminal can show desktop
 /// notifications using certain escape sequences such as OSC 9 or OSC 777.
-@"desktop-notifications": bool = true,
+///
+/// * `never` (or `false`) - Never show notifications.
+/// * `unfocused` - Only show notifications if the surface is not focused
+///   (the default).
+/// * `always` (or `true`) - Always show notifications.
+@"desktop-notifications": DesktopNotifications = .unfocused,
 
 /// If `true` (default), applications running in the terminal can show
 /// graphical progress bars using the ConEmu OSC 9;4 escape sequence.
@@ -10535,7 +10541,26 @@ pub const NotifyOnCommandFinish = enum {
     never,
     unfocused,
     always,
+
+    pub fn parseCLI(input_: ?[]const u8) !NotifyOnCommandFinish {
+        const input = input_ orelse return error.ValueRequired;
+        return if (cli.args.parseBool(input)) |b|
+            if (b) .always else .never
+        else |_| std.meta.stringToEnum(NotifyOnCommandFinish, input) orelse
+            error.InvalidValue;
+    }
+
+    test "parse NotifyOnCommandFinish" {
+        const testing = std.testing;
+        try testing.expectEqual(.always, try parseCLI("true"));
+        try testing.expectEqual(.never, try parseCLI("false"));
+        try testing.expectEqual(.unfocused, try parseCLI("unfocused"));
+        try testing.expectError(error.InvalidValue, parseCLI("foo"));
+    }
 };
+
+/// See desktop-notifications
+pub const DesktopNotifications = NotifyOnCommandFinish;
 
 /// See notify-on-command-finish-action
 pub const NotifyOnCommandFinishAction = packed struct {

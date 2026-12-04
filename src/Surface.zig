@@ -318,7 +318,7 @@ const DerivedConfig = struct {
     middle_click_action: configpkg.MiddleClickAction,
     confirm_close_surface: configpkg.ConfirmCloseSurface,
     cursor_click_to_move: bool,
-    desktop_notifications: bool,
+    desktop_notifications: configpkg.Config.DesktopNotifications,
     font: font.SharedGridSet.DerivedConfig,
     mouse_interval: u64,
     mouse_hide_while_typing: bool,
@@ -1141,9 +1141,13 @@ pub fn handleMessage(self: *Surface, msg: Message) !void {
         .child_exited => |v| self.childExited(v),
 
         .desktop_notification => |notification| {
-            if (!self.config.desktop_notifications) {
-                log.info("application attempted to display a desktop notification, but 'desktop-notifications' is disabled", .{});
-                return;
+            switch (self.config.desktop_notifications) {
+                .never => {
+                    log.info("application attempted to display a desktop notification, but 'desktop-notifications' is disabled", .{});
+                    return;
+                },
+                .unfocused => if (self.focused) return,
+                .always => {},
             }
 
             const title = std.mem.sliceTo(&notification.title, 0);
@@ -4928,6 +4932,13 @@ fn showMouse(self: *Surface) void {
     };
 }
 
+/// True if the active screen has no scrollback, e.g. the alternate screen.
+fn noScrollback(self: *Surface) bool {
+    self.renderer_state.mutex.lockUncancelable(global.io());
+    defer self.renderer_state.mutex.unlock(global.io());
+    return self.io.terminal.screens.active.no_scrollback;
+}
+
 /// Perform a binding action. A binding is a keybinding. This function
 /// must be called from the GUI thread.
 ///
@@ -5363,13 +5374,18 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             }, .unlocked);
         },
 
+        // Scrolling does nothing without scrollback (e.g. the alternate
+        // screen): return false so performable keybinds reach the program.
+
         .scroll_to_top => {
+            if (self.noScrollback()) return false;
             self.queueIo(.{
                 .scroll_viewport = .{ .top = {} },
             }, .unlocked);
         },
 
         .scroll_to_bottom => {
+            if (self.noScrollback()) return false;
             self.queueIo(.{
                 .scroll_viewport = .{ .bottom = {} },
             }, .unlocked);
@@ -5380,6 +5396,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
                 self.renderer_state.mutex.lockUncancelable(global.io());
                 defer self.renderer_state.mutex.unlock(global.io());
                 const t: *terminal.Terminal = self.renderer_state.terminal;
+                if (t.screens.active.no_scrollback) return false;
                 t.screens.active.scroll(.{ .row = n });
             }
 
@@ -5390,6 +5407,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
             {
                 self.renderer_state.mutex.lockUncancelable(global.io());
                 defer self.renderer_state.mutex.unlock(global.io());
+                if (self.io.terminal.screens.active.no_scrollback) return false;
                 const sel = self.io.terminal.screens.active.selection orelse return false;
                 const tl = sel.topLeft(self.io.terminal.screens.active);
                 self.io.terminal.screens.active.scroll(.{ .pin = tl });
@@ -5399,6 +5417,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
         },
 
         .scroll_page_up => {
+            if (self.noScrollback()) return false;
             const rows: isize = @intCast(self.size.grid().rows);
             self.queueIo(.{
                 .scroll_viewport = .{ .delta = -1 * rows },
@@ -5406,6 +5425,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
         },
 
         .scroll_page_down => {
+            if (self.noScrollback()) return false;
             const rows: isize = @intCast(self.size.grid().rows);
             self.queueIo(.{
                 .scroll_viewport = .{ .delta = rows },
@@ -5413,6 +5433,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
         },
 
         .scroll_page_fractional => |fraction| {
+            if (self.noScrollback()) return false;
             const rows: f32 = @floatFromInt(self.size.grid().rows);
             const delta: isize = @intFromFloat(@trunc(fraction * rows));
             self.queueIo(.{
@@ -5421,6 +5442,7 @@ pub fn performBindingAction(self: *Surface, action: input.Binding.Action) !bool 
         },
 
         .scroll_page_lines => |lines| {
+            if (self.noScrollback()) return false;
             self.queueIo(.{
                 .scroll_viewport = .{ .delta = lines },
             }, .unlocked);
@@ -6692,6 +6714,27 @@ test "queueIo frees allocated writes in readonly mode" {
         .alloc = testing.allocator,
         .data = data,
     } }, .unlocked);
+}
+
+test "scroll actions are not performed without scrollback" {
+    const testing = std.testing;
+
+    const surface = try testing.allocator.create(Surface);
+    defer testing.allocator.destroy(surface);
+
+    var mutex: std.Io.Mutex = .init;
+    surface.renderer_state.mutex = &mutex;
+    surface.io.terminal = try terminal.Terminal.init(testing.io, testing.allocator, .{
+        .cols = 10,
+        .rows = 5,
+        .max_scrollback_bytes = 0,
+    });
+    defer surface.io.terminal.deinit(testing.allocator);
+    try testing.expect(!try surface.performBindingAction(.scroll_page_up));
+
+    _ = try surface.io.terminal.switchScreen(.alternate);
+    try testing.expect(!try surface.performBindingAction(.scroll_page_up));
+    try testing.expect(!try surface.performBindingAction(.scroll_to_top));
 }
 
 test "Mouse.click_state holds every button" {
