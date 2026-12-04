@@ -257,22 +257,25 @@ pub const Window = struct {
         // WMs apply new hints right away, rounding the window down to fit, so
         // only change them with the cell size, and then to fit the window.
         // Like macOS, it then steps in cells from its current size (with any
-        // number of splits) instead of snapping to the grid. Mutter and KWin
-        // still shrink CSD windows on unmaximize: we could drop the hints
-        // while maximized and re-add them on a timer.
+        // number of splits) rather than re-snapping to the grid.
+        // Note: Mutter/KWin shrink CSD windows on unmaximize; we could drop
+        // the hints while maximized and re-add them on a timer to fix that.
         const width_inc: c_int = @intCast(size.cell.width);
         const height_inc: c_int = @intCast(size.cell.height);
         if (old) |v| {
             if (v.width_inc == width_inc and v.height_inc == height_inc) return v;
         }
 
-        // Base size: everything but the active surface's cells.
-        const scale = gdk_surface.getScaleFactor();
+        // Base size: everything but the active surface's cells. New hints
+        // (new window, or the option turned on) also leave out its leftover
+        // pixels, so the WM snaps the window to the grid once (see #5299).
         const grid = size.grid();
-        const base_width = gdk_surface.getWidth() * scale -
-            @as(c_int, @intCast(grid.columns * size.cell.width));
-        const base_height = gdk_surface.getHeight() * scale -
-            @as(c_int, @intCast(grid.rows * size.cell.height));
+        const terminal = size.terminal();
+        const cells_width = if (old == null) terminal.width else grid.columns * size.cell.width;
+        const cells_height = if (old == null) terminal.height else grid.rows * size.cell.height;
+        const scale = gdk_surface.getScaleFactor();
+        const base_width = gdk_surface.getWidth() * scale - @as(c_int, @intCast(cells_width));
+        const base_height = gdk_surface.getHeight() * scale - @as(c_int, @intCast(cells_height));
         if (base_width < 0 or base_height < 0) return null; // Mid-layout.
 
         return .{
