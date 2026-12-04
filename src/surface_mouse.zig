@@ -94,12 +94,13 @@ fn isMouseModeOverrideState(mods: input.Mods) bool {
 }
 
 /// Returns true if our modifiers put us in a state where dragging
-/// should cause a rectangle select.
+/// should cause a rectangle select. On macOS this is alt (option); elsewhere
+/// it is ctrl alone (ctrl+alt also still works since alt is not checked).
 pub fn isRectangleSelectState(mods: input.Mods) bool {
     return if (comptime builtin.target.os.tag.isDarwin())
         mods.alt
     else
-        mods.ctrlOrSuper() and mods.alt;
+        mods.ctrlOrSuper();
 }
 
 test "keyToMouseShape" {
