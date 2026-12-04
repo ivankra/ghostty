@@ -22,6 +22,7 @@ const Overlay = @import("Overlay.zig");
 const imagepkg = @import("image.zig");
 const ImageState = imagepkg.State;
 const shadertoy = @import("shadertoy.zig");
+const frame_stats = @import("frame_stats.zig");
 const assert = @import("../quirks.zig").inlineAssert;
 const Allocator = std.mem.Allocator;
 const ArenaAllocator = std.heap.ArenaAllocator;
@@ -200,6 +201,28 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
         ///
         /// This is used when updating custom shader uniforms.
         last_frame_time: ?std.Io.Timestamp = null,
+
+        /// Frame timing for the inspector and `frame_log`. updateFrame
+        /// accumulates the stats of the frame in progress, drawFrame turns
+        /// them into a sample once the frame is drawn, and the next
+        /// updateFrame hands the samples to the inspector, if it's open.
+        /// Protected by the draw mutex.
+        frame_stats: struct {
+            /// Whether terminal content changed since the last drawn frame.
+            changed: bool = false,
+
+            /// Time spent in updateFrame since the last drawn frame.
+            update_ns: u64 = 0,
+
+            /// The oldest pty output not yet shown in a drawn frame.
+            output_time: ?std.Io.Timestamp = null,
+
+            /// Samples not yet handed to the inspector.
+            pending: frame_stats.Ring(32) = .{},
+        } = .{},
+
+        /// Logs frame stats, see frame_stats.Log.
+        frame_log: frame_stats.Log,
 
         /// The font structures.
         font_grid: *font.SharedGrid,
@@ -742,6 +765,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
             var result: Self = .{
                 .alloc = alloc,
+                .frame_log = .init(global.environ().getPosix("GHOSTTY_FRAME_STATS")),
                 .config = options.config,
                 .surface_mailbox = options.surface_mailbox,
                 .grid_metrics = font_critical.metrics,
@@ -844,6 +868,7 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             // shaders. Those are freed with `releaseGpuResources`.
 
             if (self.overlay) |*overlay| overlay.deinit(self.alloc);
+            self.frame_log.deinit(self.alloc);
             self.terminal_state.deinit(self.alloc);
             if (self.search_selected_match) |*m| m.arena.deinit();
             if (self.search_matches) |*m| m.arena.deinit();
@@ -1373,6 +1398,8 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             state: *renderer.State,
             cursor_blink_visible: bool,
         ) Allocator.Error!void {
+            const update_start: std.Io.Timestamp = .now(global.io(), .awake);
+
             // CoreText shaping accumulates objects for deferred release over
             // the course of a frame. Always flush those objects, including
             // when rebuilding the frame fails due to memory pressure.
@@ -1490,6 +1517,15 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
                 // the viewport search.
                 if (self.terminal_state.dirty != .false) {
                     state.terminal.flags.search_viewport_dirty = true;
+                }
+
+                // Frame stats for the inspector. This takes the draw
+                // mutex inside the state mutex, like the image update
+                // below.
+                {
+                    self.draw_mutex.lockUncancelable(global.io());
+                    defer self.draw_mutex.unlock(global.io());
+                    self.updateFrameStats(state);
                 }
 
                 // Get our scrollbar out of the terminal. We synchronize
@@ -1703,10 +1739,64 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
 
                 // Update custom shader uniforms that depend on terminal state.
                 self.updateCustomShaderUniformsFromState();
+
+                self.frame_stats.update_ns += frame_stats.elapsedNs(
+                    update_start,
+                    .now(global.io(), .awake),
+                );
             }
 
             // Start the display link now that the rebuilt frame is ready.
             self.syncDisplayLink(null, null);
+        }
+
+        /// Note what changed in the frame in progress, from the terminal
+        /// state, and hand finished samples to the inspector, if open.
+        ///
+        /// Requires the state mutex and the draw mutex.
+        fn updateFrameStats(self: *Self, state: *renderer.State) void {
+            const stats = &self.frame_stats;
+            if (self.terminal_state.dirty != .false) stats.changed = true;
+            if (state.output_time) |t| {
+                if (stats.output_time == null) stats.output_time = t;
+                state.output_time = null;
+            }
+
+            defer stats.pending.clear();
+            const insp = state.inspector orelse return;
+            const ring = insp.rendererInfo().frame_stats;
+            var i = stats.pending.len;
+            while (i > 0) {
+                i -= 1;
+                ring.push(stats.pending.get(i));
+            }
+        }
+
+        /// Record the frame just drawn, if its terminal content changed,
+        /// and reset the stats for the next frame.
+        ///
+        /// Requires the draw mutex.
+        fn recordFrameStats(self: *Self, draw_start: std.Io.Timestamp) void {
+            const stats = &self.frame_stats;
+            defer {
+                stats.changed = false;
+                stats.update_ns = 0;
+                stats.output_time = null;
+            }
+            if (!stats.changed) return;
+
+            const now: std.Io.Timestamp = .now(global.io(), .awake);
+            const sample: frame_stats.Sample = .{
+                .end = now,
+                .update_ns = stats.update_ns,
+                .draw_ns = frame_stats.elapsedNs(draw_start, now),
+                .latency_ns = if (stats.output_time) |t|
+                    frame_stats.elapsedNs(t, now)
+                else
+                    null,
+            };
+            stats.pending.push(sample);
+            self.frame_log.push(self.alloc, sample);
         }
 
         /// Draw the frame to the screen.
@@ -1807,6 +1897,10 @@ pub fn Renderer(comptime GraphicsAPI: type) type {
             }
             self.cells_rebuilt = false;
             self.images_rebuilt = false;
+
+            // Deferred first, so this runs after the frame is completed.
+            const draw_start: std.Io.Timestamp = .now(global.io(), .awake);
+            defer self.recordFrameStats(draw_start);
 
             // Wait for a frame to be available.
             const frame = swap_chain.nextFrame();

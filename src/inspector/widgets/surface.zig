@@ -34,7 +34,7 @@ pub const Inspector = struct {
             .key_stream = try .init(alloc),
             .terminal_info = .empty,
             .vt_stream = try .init(alloc),
-            .renderer_info = .empty,
+            .renderer_info = try .init(alloc),
             .show_demo_window = true,
         };
     }
