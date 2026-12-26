@@ -18,6 +18,7 @@ const ext = @import("../ext.zig");
 const gtk_version = @import("../gtk_version.zig");
 const gresource = @import("../build/gresource.zig");
 const winprotopkg = @import("../winproto.zig");
+const process_kind = @import("../process_kind.zig");
 const Common = @import("../class.zig").Common;
 const Config = @import("config.zig").Config;
 const Application = @import("application.zig").Application;
@@ -284,6 +285,10 @@ pub const Window = extern struct {
         /// See tabOverviewOpen for why we have this.
         tab_overview_focus_timer: ?c_uint = null,
 
+        /// Polls the active surface's foreground process to tint the
+        /// titlebar for sudo/ssh, like Ptyxis.
+        process_kind_timer: ?c_uint = null,
+
         /// A weak reference to a command palette.
         command_palette: WeakRef(CommandPalette) = .empty,
 
@@ -355,6 +360,20 @@ pub const Window = extern struct {
         // are only synced from the currently active tab.
         priv.tab_bindings = gobject.BindingGroup.new();
         priv.tab_bindings.bind("title", self.as(gobject.Object), "title", .{});
+
+        // Tint the titlebar for sudo/ssh in the active tab. We refresh
+        // immediately whenever the active surface or the title changes
+        // (shell integration retitles on command start/finish), and poll
+        // as a fallback because there's no event for a foreground process
+        // change (and preexec retitles before the child takes the tty).
+        priv.process_kind_timer = glib.timeoutAdd(100, processKindTimer, self);
+        _ = gobject.Object.signals.notify.connect(
+            self,
+            *Self,
+            propTitleProcessKind,
+            self,
+            .{ .detail = "title" },
+        );
 
         // Set our window icon. We can't set this in the blueprint file
         // because its dependent on the build config.
@@ -1433,6 +1452,11 @@ pub const Window = extern struct {
             priv.handle_active_state_source = null;
         }
 
+        if (priv.process_kind_timer) |v| {
+            _ = glib.Source.remove(v);
+            priv.process_kind_timer = null;
+        }
+
         priv.command_palette.deinit();
 
         if (priv.config) |v| {
@@ -1582,6 +1606,39 @@ pub const Window = extern struct {
         );
     }
 
+    fn processKindTimer(ud: ?*anyopaque) callconv(.c) c_int {
+        const self: *Self = @ptrCast(@alignCast(ud orelse return 0));
+        self.refreshProcessKind();
+        return 1;
+    }
+
+    fn propTitleProcessKind(
+        _: *Self,
+        _: *gobject.ParamSpec,
+        self: *Self,
+    ) callconv(.c) void {
+        self.refreshProcessKind();
+    }
+
+    fn propTabActiveSurfaceProcessKind(
+        _: *Tab,
+        _: *gobject.ParamSpec,
+        self: *Self,
+    ) callconv(.c) void {
+        self.refreshProcessKind();
+    }
+
+    fn refreshProcessKind(self: *Self) void {
+        const kind: process_kind.Kind = kind: {
+            const surface = self.getActiveSurface() orelse break :kind .none;
+            const core = surface.core() orelse break :kind .none;
+            const pid = core.getProcessInfo(.foreground_pid) orelse break :kind .none;
+            break :kind process_kind.get(pid);
+        };
+        self.toggleCssClass("superuser", kind == .superuser);
+        self.toggleCssClass("remote", kind == .remote);
+    }
+
     fn tabOverviewFocusTimer(
         ud: ?*anyopaque,
     ) callconv(.c) c_int {
@@ -1719,6 +1776,9 @@ pub const Window = extern struct {
         // If the tab was previously marked as needing attention
         // (e.g. due to a bell character), we now unmark that
         page.setNeedsAttention(@intFromBool(false));
+
+        // The titlebar tint follows the active surface.
+        self.refreshProcessKind();
     }
 
     fn tabViewPageAttached(
@@ -1738,6 +1798,16 @@ pub const Window = extern struct {
             tabCloseRequest,
             self,
             .{},
+        );
+
+        // Split focus changes move the titlebar tint. Disconnected with
+        // the other tab handlers (matched on data) in tabViewPageDetached.
+        _ = gobject.Object.signals.notify.connect(
+            tab,
+            *Self,
+            propTabActiveSurfaceProcessKind,
+            self,
+            .{ .detail = "active-surface" },
         );
 
         // Attach listeners for the surface.

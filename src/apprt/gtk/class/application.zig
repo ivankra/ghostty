@@ -1033,6 +1033,24 @@ pub const Application = extern struct {
             else => {},
         }
 
+        // Titlebar tint while running as root or over ssh, matching Ptyxis:
+        // red/bright-blue palette colors mixed into the background.
+        {
+            const bg = config.background;
+            const dark = bg.toTerminalRGB().perceivedLuminance() <= 0.5;
+            const pct: u8 = if (dark) 33 else 50;
+            inline for (.{ .{ "superuser", 1 }, .{ "remote", 12 } }) |entry| {
+                const c = config.palette.value[entry[1]];
+                try writer.print(
+                    \\.window.{s} {{
+                    \\  --headerbar-bg-color: color-mix(in srgb, rgb({d},{d},{d}) {d}%, rgb({d},{d},{d}));
+                    \\  --headerbar-backdrop-color: var(--headerbar-bg-color);
+                    \\}}
+                    \\
+                , .{ entry[0], c.r, c.g, c.b, pct, bg.r, bg.g, bg.b });
+            }
+        }
+
         const unfocused_fill: CoreConfig.Color = config.@"unfocused-split-fill" orelse config.background;
 
         try writer.print(
