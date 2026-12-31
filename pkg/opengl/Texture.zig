@@ -83,9 +83,6 @@ pub const InternalFormat = enum(c_int) {
     srgb = c.GL_SRGB8,
     srgba = c.GL_SRGB8_ALPHA8,
 
-    rgba_compressed = c.GL_COMPRESSED_RGBA_BPTC_UNORM,
-    srgba_compressed = c.GL_COMPRESSED_SRGB_ALPHA_BPTC_UNORM,
-
     // There are so many more that I haven't filled in.
     _,
 };
@@ -138,6 +135,12 @@ pub const Binding = struct {
 
     pub fn unbind(b: *const Binding) void {
         glad.context.BindTexture.?(@backingInt(b.target), 0);
+    }
+
+    /// glTexBuffer: attach a buffer's data store to a bound buffer texture.
+    pub fn buffer(b: Binding, internal_format: c.GLenum, id: c.GLuint) errors.Error!void {
+        glad.context.TexBuffer.?(@backingInt(b.target), internal_format, id);
+        try errors.getError();
     }
 
     pub fn generateMipmap(b: Binding) void {

@@ -161,6 +161,15 @@ extension Ghostty {
             return NotifyOnCommandFinish(rawValue: String(cString: ptr)) ?? .never
         }
 
+        var desktopNotifications: NotifyOnCommandFinish {
+            guard let config = self.config else { return .unfocused }
+            var v: UnsafePointer<Int8>?
+            let key = "desktop-notifications"
+            guard ghostty_config_get(config, &v, key, UInt(key.lengthOfBytes(using: .utf8))) else { return .unfocused }
+            guard let ptr = v else { return .unfocused }
+            return NotifyOnCommandFinish(rawValue: String(cString: ptr)) ?? .unfocused
+        }
+
         var notifyOnCommandFinishAction: NotifyOnCommandFinishAction {
             let defaultValue = NotifyOnCommandFinishAction.bell
             guard let config = self.config else { return defaultValue }

@@ -720,6 +720,10 @@ fn processOutputLocked(self: *Termio, buf: []const u8) void {
     // HEAVY read load, we don't want to send a ton of these so we
     // use a timer under the covers
     const now = std.Io.Timestamp.now(global.io(), .awake);
+    if (self.renderer_state.output_time == null) {
+        self.renderer_state.output_time = now;
+    }
+
     cursor_reset: {
         if (self.last_cursor_reset) |last| {
             if (last.durationTo(now).toMilliseconds() <= 500) {

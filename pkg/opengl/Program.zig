@@ -78,6 +78,12 @@ pub fn use(p: Program) !Binding {
     return .{};
 }
 
+/// glGetUniformBlockIndex, null if the program has no such uniform block.
+pub fn uniformBlockIndex(self: Program, name: [:0]const u8) ?c.GLuint {
+    const index = glad.context.GetUniformBlockIndex.?(self.id, name.ptr);
+    return if (index == c.GL_INVALID_INDEX) null else index;
+}
+
 pub fn uniformBlockBinding(
     self: Program,
     index: c.GLuint,

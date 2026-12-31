@@ -13,6 +13,7 @@ const cursor = @import("renderer/cursor.zig");
 const message = @import("renderer/message.zig");
 const size = @import("renderer/size.zig");
 pub const shadertoy = @import("renderer/shadertoy.zig");
+pub const frame_stats = @import("renderer/frame_stats.zig");
 pub const Backend = @import("renderer/backend.zig").Backend;
 pub const GenericRenderer = @import("renderer/generic.zig").Renderer;
 pub const Metal = @import("renderer/Metal.zig");
@@ -61,6 +62,7 @@ test {
     _ = Renderer;
 
     _ = cursor;
+    _ = frame_stats;
     _ = message;
     _ = shadertoy;
     _ = size;

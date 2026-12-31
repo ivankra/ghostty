@@ -2258,6 +2258,55 @@ pub const Surface = extern struct {
     pub fn setCellSize(self: *Self, width: u32, height: u32) void {
         self.private().cell_size = .{ .width = width, .height = height };
         self.syncSplitMinSize();
+        self.syncResizeIncrements();
+    }
+
+    /// The window's resize increments (window-step-resize) follow its active
+    /// surface's cell size and the size of its grid.
+    fn syncResizeIncrements(self: *Self) void {
+        const window = ext.getAncestor(Window, self.as(gtk.Widget)) orelse return;
+        if (window.getActiveSurface() != self) return;
+        window.winproto().syncResizeIncrements();
+    }
+
+    /// With window-step-resize, rounds `len` (logical pixels), the new length
+    /// of a widget that holds this surface and is now `current` long, to the
+    /// nearest one at which the terminal fills whole cells, assuming the
+    /// surface gets all of the change. A zero `current` means as long as the
+    /// surface, e.g. before the widget's first layout. With
+    /// window-padding-balance, the padding takes the leftover pixels and
+    /// this keeps them there.
+    pub fn snapToGrid(self: *Self, orientation: gtk.Orientation, current: c_int, len: c_int) c_int {
+        const config = (self.private().config orelse return len).get();
+        if (!config.@"window-step-resize") return len;
+        const size = (self.core() orelse return len).size;
+        // The widget's size, rather than the core surface's, which only
+        // follows once the surface is drawn at its new size.
+        const widget = self.as(gtk.Widget);
+        const cell: f64, const padding: f64, const own_len: c_int = switch (orientation) {
+            .horizontal => .{ @floatFromInt(size.cell.width), @floatFromInt(size.padding.left + size.padding.right), widget.getWidth() },
+            else => .{ @floatFromInt(size.cell.height), @floatFromInt(size.padding.top + size.padding.bottom), widget.getHeight() },
+        };
+        if (own_len <= 0) return len;
+        const scale = scale_util.widgetSurfaceScale(widget);
+        const now: f64 = @floatFromInt(if (current > 0) current else own_len);
+        // The cells' space once the widget is `len` long.
+        const px = (@as(f64, @floatFromInt(own_len)) + @as(f64, @floatFromInt(len)) - now) * scale - padding;
+        if (cell == 0 or px < cell) return len;
+
+        // The nearest whole logical length at which the cells fit exactly.
+        // With an odd cell size at scale 2, only every other cell count does.
+        var d: c_int = 0;
+        while (d <= @as(c_int, @intFromFloat(cell))) : (d += 1) {
+            for ([_]c_int{ -d, d }) |delta| {
+                const rem = @mod(px + @as(f64, @floatFromInt(delta)) * scale, cell);
+                if (rem < 0.01 or cell - rem < 0.01) return len + delta;
+            }
+        }
+
+        const rem = @mod(px, cell);
+        const delta = if (rem * 2 > cell) @ceil((cell - rem) / scale) else -@floor(rem / scale);
+        return len + @as(c_int, @intFromFloat(delta));
     }
 
     /// Update the smallest size that this surface can be resized to within
@@ -2875,6 +2924,7 @@ pub const Surface = extern struct {
 
     fn ecFocusEnter(_: *gtk.EventControllerFocus, self: *Self) callconv(.c) void {
         self.updateFocus(true);
+        self.syncResizeIncrements();
     }
 
     fn ecFocusLeave(_: *gtk.EventControllerFocus, self: *Self) callconv(.c) void {
@@ -3533,6 +3583,7 @@ pub const Surface = extern struct {
                 surface.sizeCallback(new_size) catch |err| {
                     log.warn("error in size callback err={}", .{err});
                 };
+                self.syncResizeIncrements();
                 // Setup our resize overlay if configured
                 self.resizeOverlaySchedule();
             }
@@ -3644,6 +3695,10 @@ pub const Surface = extern struct {
         );
 
         self.updateFocus(priv.focused);
+
+        // The cell size was set from inside surface.init, before the core
+        // surface was stored, so sync the resize increments now.
+        self.syncResizeIncrements();
     }
 
     fn resizeOverlaySchedule(self: *Self) void {

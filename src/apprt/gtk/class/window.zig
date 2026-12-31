@@ -18,6 +18,7 @@ const ext = @import("../ext.zig");
 const gtk_version = @import("../gtk_version.zig");
 const gresource = @import("../build/gresource.zig");
 const winprotopkg = @import("../winproto.zig");
+const process_kind = @import("../process_kind.zig");
 const Common = @import("../class.zig").Common;
 const Config = @import("config.zig").Config;
 const Application = @import("application.zig").Application;
@@ -284,6 +285,10 @@ pub const Window = extern struct {
         /// See tabOverviewOpen for why we have this.
         tab_overview_focus_timer: ?c_uint = null,
 
+        /// Polls the active surface's foreground process to tint the
+        /// titlebar for sudo/ssh, like Ptyxis.
+        process_kind_timer: ?c_uint = null,
+
         /// A weak reference to a command palette.
         command_palette: WeakRef(CommandPalette) = .empty,
 
@@ -356,12 +361,46 @@ pub const Window = extern struct {
         priv.tab_bindings = gobject.BindingGroup.new();
         priv.tab_bindings.bind("title", self.as(gobject.Object), "title", .{});
 
+        // Tint the titlebar for sudo/ssh in the active tab. We refresh
+        // immediately whenever the active surface or the title changes
+        // (shell integration retitles on command start/finish), and poll
+        // as a fallback because there's no event for a foreground process
+        // change (and preexec retitles before the child takes the tty).
+        priv.process_kind_timer = glib.timeoutAdd(100, processKindTimer, self);
+        _ = gobject.Object.signals.notify.connect(
+            self,
+            *Self,
+            propTitleProcessKind,
+            self,
+            .{ .detail = "title" },
+        );
+
         // Set our window icon. We can't set this in the blueprint file
         // because its dependent on the build config.
         self.as(gtk.Window).setIconName(build_config.bundle_id);
 
         // Initialize our actions
         self.initActionMap();
+
+        // With only one tab, let the window be dragged by it. GTK_PHASE_CAPTURE
+        // lets the tab bar see the press before the tab inside it does.
+        const tab_drag = gtk.GestureDrag.new();
+        tab_drag.as(gtk.EventController).setPropagationPhase(.capture);
+        _ = gtk.GestureDrag.signals.drag_begin.connect(
+            tab_drag,
+            *Self,
+            tabBarDragBegin,
+            self,
+            .{},
+        );
+        _ = gtk.GestureDrag.signals.drag_update.connect(
+            tab_drag,
+            *Self,
+            tabBarDragUpdate,
+            self,
+            .{},
+        );
+        priv.tab_bar.as(gtk.Widget).addController(tab_drag.as(gtk.EventController));
 
         // Start states based on config.
         if (config.maximize) self.as(gtk.Window).maximize();
@@ -730,6 +769,7 @@ pub const Window = extern struct {
         priv.winproto.syncAppearance() catch |err| {
             log.warn("failed to sync winproto appearance error={}", .{err});
         };
+        priv.winproto.syncResizeIncrements();
     }
 
     /// Sync the state of any actions on this window.
@@ -978,12 +1018,15 @@ pub const Window = extern struct {
         const dh = resizeDelta(size.height, scale.y, current.height, factor);
 
         const widget = self.as(gtk.Widget);
-        self.private().resize_requested = true;
-        self.as(gtk.Window).setDefaultSize(
-            widget.getWidth() + dw,
-            widget.getHeight() + dh,
-        );
+        self.requestSize(widget.getWidth() + dw, widget.getHeight() + dh);
         return true;
+    }
+
+    /// Resize the window to the given size (logical pixels), unless the
+    /// compositor or window manager decides otherwise.
+    pub fn requestSize(self: *Self, width: c_int, height: c_int) void {
+        self.private().resize_requested = true;
+        self.as(gtk.Window).setDefaultSize(width, height);
     }
 
     /// Returns the change in logical pixels from the current device pixel
@@ -1433,6 +1476,11 @@ pub const Window = extern struct {
             priv.handle_active_state_source = null;
         }
 
+        if (priv.process_kind_timer) |v| {
+            _ = glib.Source.remove(v);
+            priv.process_kind_timer = null;
+        }
+
         priv.command_palette.deinit();
 
         if (priv.config) |v| {
@@ -1582,6 +1630,39 @@ pub const Window = extern struct {
         );
     }
 
+    fn processKindTimer(ud: ?*anyopaque) callconv(.c) c_int {
+        const self: *Self = @ptrCast(@alignCast(ud orelse return 0));
+        self.refreshProcessKind();
+        return 1;
+    }
+
+    fn propTitleProcessKind(
+        _: *Self,
+        _: *gobject.ParamSpec,
+        self: *Self,
+    ) callconv(.c) void {
+        self.refreshProcessKind();
+    }
+
+    fn propTabActiveSurfaceProcessKind(
+        _: *Tab,
+        _: *gobject.ParamSpec,
+        self: *Self,
+    ) callconv(.c) void {
+        self.refreshProcessKind();
+    }
+
+    fn refreshProcessKind(self: *Self) void {
+        const kind: process_kind.Kind = kind: {
+            const surface = self.getActiveSurface() orelse break :kind .none;
+            const core = surface.core() orelse break :kind .none;
+            const pid = core.getProcessInfo(.foreground_pid) orelse break :kind .none;
+            break :kind process_kind.get(pid);
+        };
+        self.toggleCssClass("superuser", kind == .superuser);
+        self.toggleCssClass("remote", kind == .remote);
+    }
+
     fn tabOverviewFocusTimer(
         ud: ?*anyopaque,
     ) callconv(.c) c_int {
@@ -1719,6 +1800,9 @@ pub const Window = extern struct {
         // If the tab was previously marked as needing attention
         // (e.g. due to a bell character), we now unmark that
         page.setNeedsAttention(@intFromBool(false));
+
+        // The titlebar tint follows the active surface.
+        self.refreshProcessKind();
     }
 
     fn tabViewPageAttached(
@@ -1738,6 +1822,16 @@ pub const Window = extern struct {
             tabCloseRequest,
             self,
             .{},
+        );
+
+        // Split focus changes move the titlebar tint. Disconnected with
+        // the other tab handlers (matched on data) in tabViewPageDetached.
+        _ = gobject.Object.signals.notify.connect(
+            tab,
+            *Self,
+            propTabActiveSurfaceProcessKind,
+            self,
+            .{ .detail = "active-surface" },
         );
 
         // Attach listeners for the surface.
@@ -1857,6 +1951,62 @@ pub const Window = extern struct {
             self.as(gtk.Window).close();
         }
     }
+
+    /// With only one tab in a tabs titlebar, claim presses on it, except on its
+    /// buttons, so that dragging it moves the window. Claim them as they land:
+    /// once the tab is too narrow for its close button, libadwaita keeps the
+    /// drag.
+    fn tabBarDragBegin(
+        gesture: *gtk.GestureDrag,
+        x: f64,
+        y: f64,
+        self: *Self,
+    ) callconv(.c) void {
+        const priv = self.private();
+        const tab_bar = priv.tab_bar.as(gtk.Widget);
+        var claim = self.getTitlebarStyle() == .tabs and priv.tab_view.getNPages() == 1;
+        var widget = tab_bar.pick(x, y, .{});
+        while (widget) |w| : (widget = w.getParent()) {
+            if (w == tab_bar) break;
+            if (gobject.ext.isA(w, gtk.Button)) claim = false;
+        }
+        _ = gesture.as(gtk.Gesture).setState(if (claim) .claimed else .denied);
+    }
+
+    /// Moves the window once a claimed press is dragged far enough.
+    fn tabBarDragUpdate(
+        gesture: *gtk.GestureDrag,
+        offset_x: f64,
+        offset_y: f64,
+        self: *Self,
+    ) callconv(.c) void {
+        if (self.private().tab_bar.as(gtk.Widget).dragCheckThreshold(
+            0,
+            0,
+            @intFromFloat(offset_x),
+            @intFromFloat(offset_y),
+        ) == 0) return;
+
+        const event = gesture.as(gtk.EventController).getCurrentEvent() orelse return;
+        const surface = event.getSurface() orelse return;
+        const toplevel = gobject.ext.cast(gdk.Toplevel, surface) orelse return;
+        const device = event.getDevice() orelse return;
+        var x: f64 = 0;
+        var y: f64 = 0;
+        if (event.getPosition(&x, &y) == 0) return;
+
+        // Like GtkWindowHandle, leave fullscreen and move from the drag start.
+        self.as(gtk.Window).unfullscreen();
+        toplevel.beginMove(
+            device,
+            gdk.BUTTON_PRIMARY,
+            x - offset_x,
+            y - offset_y,
+            event.getTime(),
+        );
+        gesture.as(gtk.EventController).reset();
+    }
+
     fn setupTabMenu(
         _: *adw.TabView,
         page: ?*adw.TabPage,

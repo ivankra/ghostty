@@ -259,7 +259,8 @@ pub fn mslFromSpv(alloc: Allocator, spv: []const u8) ![:0]const u8 {
 
 /// Convert SPIR-V binary to GLSL.
 pub fn glslFromSpv(alloc: Allocator, spv: []const u8) ![:0]const u8 {
-    const GLSL_VERSION = 430;
+    // OpenGL 3.3, without layout(binding): Pipeline.zig binds by name.
+    const GLSL_VERSION = 330;
 
     const c = spvcross.c;
     return try spvCross(alloc, c.SPVC_BACKEND_GLSL, spv, (struct {
@@ -268,6 +269,13 @@ pub fn glslFromSpv(alloc: Allocator, spv: []const u8) ![:0]const u8 {
                 options,
                 c.SPVC_COMPILER_OPTION_GLSL_VERSION,
                 GLSL_VERSION,
+            ) != c.SPVC_SUCCESS) {
+                return error.SpvcFailed;
+            }
+            if (c.spvc_compiler_options_set_bool(
+                options,
+                c.SPVC_COMPILER_OPTION_GLSL_ENABLE_420PACK_EXTENSION,
+                c.SPVC_FALSE,
             ) != c.SPVC_SUCCESS) {
                 return error.SpvcFailed;
             }
@@ -487,6 +495,9 @@ test "shadertoy to glsl" {
     defer alloc.free(glsl);
 
     // log.warn("glsl={s}", .{glsl});
+
+    try testing.expect(std.mem.startsWith(u8, glsl, "#version 330"));
+    try testing.expect(std.mem.indexOf(u8, glsl, "binding") == null);
 }
 
 const test_crt = @embedFile("shaders/test_shadertoy_crt.glsl");

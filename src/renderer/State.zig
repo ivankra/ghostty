@@ -33,6 +33,11 @@ preedit: ?Preedit = null,
 /// need about the mouse.
 mouse: Mouse = .{},
 
+/// When pty output was first processed since the renderer last read
+/// the terminal. The renderer uses this for the latency in its frame
+/// stats (see renderer/frame_stats.zig) and resets it.
+output_time: ?std.Io.Timestamp = null,
+
 /// The number of threads currently waiting to acquire `mutex` via
 /// `lockDemand`. This is not protected by the mutex; it is read by
 /// hot lock/unlock loops (the IO parse thread) in `yieldToDemand` to
