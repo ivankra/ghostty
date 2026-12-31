@@ -1328,8 +1328,10 @@ const SplitTreeSplit = extern struct {
 
         // If our ratio is close enough to our desired ratio, then
         // we ignore the update. This is to avoid constant split updates
-        // for lossy floating point math.
-        if (std.math.approxEqAbs(
+        // for lossy floating point math. With window-step-resize, a split
+        // that is off the grid still needs to snap.
+        const on_grid = direction != .tree_to_widget or self.snapToGrid(pos) == pos;
+        if (on_grid and std.math.approxEqAbs(
             f64,
             current_ratio,
             desired_ratio,
@@ -1351,7 +1353,9 @@ const SplitTreeSplit = extern struct {
         switch (direction) {
             // gtk.Paned would clamp this too, but a frame later. The tree
             // keeps the desired ratio for when the split grows again.
-            .tree_to_widget => paned.setPosition(clamped_pos),
+            .tree_to_widget => paned.setPosition(
+                std.math.clamp(self.snapToGrid(clamped_pos), min, @max(min, max)),
+            ),
             .widget_to_tree => self.setTreeRatio(current_ratio),
             .clamped_to_tree => if (clamped_pos != desired_pos) {
                 const pos_f64: f64 = @floatFromInt(clamped_pos);
@@ -1359,6 +1363,18 @@ const SplitTreeSplit = extern struct {
                 self.setTreeRatio(pos_f64 / size_f64);
             },
         }
+    }
+
+    /// With window-step-resize, rounds a position so that a surface as the
+    /// start child fills whole cells.
+    fn snapToGrid(self: *Self, pos: c_int) c_int {
+        const paned = self.private().paned;
+        const child = paned.getStartChild() orelse return pos;
+        const window = gobject.ext.cast(SurfaceScrolledWindow, child) orelse return pos;
+        const surface = window.getSurface() orelse return pos;
+        const orientation = paned.as(gtk.Orientable).getOrientation();
+        const current = if (orientation == .horizontal) child.getWidth() else child.getHeight();
+        return surface.snapToGrid(orientation, current, pos);
     }
 
     /// Update ratio of the split tree node. This is the most dangerous

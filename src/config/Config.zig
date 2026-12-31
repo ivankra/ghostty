@@ -2302,7 +2302,8 @@ keybind: Keybinds = .{},
 /// Resize the window in discrete increments of the focused surface's cell size.
 /// If this is disabled, surfaces are resized in pixel increments.
 ///
-/// On Linux, new windows also snap to the grid. On Wayland the compositor doesn't know the increments, so the
+/// On Linux, new windows also snap to the grid, and so do splits moved by a
+/// resize. On Wayland the compositor doesn't know the increments, so the
 /// window edge trails the pointer.
 @"window-step-resize": bool = false,
 
