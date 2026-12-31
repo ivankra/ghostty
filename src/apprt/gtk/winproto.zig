@@ -156,6 +156,14 @@ pub const Window = union(Protocol) {
         }
     }
 
+    /// Apply window-step-resize (see step_resize.zig) after anything it
+    /// depends on changed: the config, the active surface or its size.
+    pub fn syncResizeIncrements(self: *Window) void {
+        switch (self.*) {
+            inline else => |*v| v.syncResizeIncrements(),
+        }
+    }
+
     pub fn clientSideDecorationEnabled(self: Window) bool {
         return switch (self) {
             inline else => |v| v.clientSideDecorationEnabled(),

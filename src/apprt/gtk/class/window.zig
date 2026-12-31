@@ -730,6 +730,7 @@ pub const Window = extern struct {
         priv.winproto.syncAppearance() catch |err| {
             log.warn("failed to sync winproto appearance error={}", .{err});
         };
+        priv.winproto.syncResizeIncrements();
     }
 
     /// Sync the state of any actions on this window.
@@ -978,12 +979,15 @@ pub const Window = extern struct {
         const dh = resizeDelta(size.height, scale.y, current.height, factor);
 
         const widget = self.as(gtk.Widget);
-        self.private().resize_requested = true;
-        self.as(gtk.Window).setDefaultSize(
-            widget.getWidth() + dw,
-            widget.getHeight() + dh,
-        );
+        self.requestSize(widget.getWidth() + dw, widget.getHeight() + dh);
         return true;
+    }
+
+    /// Resize the window to the given size (logical pixels), unless the
+    /// compositor or window manager decides otherwise.
+    pub fn requestSize(self: *Self, width: c_int, height: c_int) void {
+        self.private().resize_requested = true;
+        self.as(gtk.Window).setDefaultSize(width, height);
     }
 
     /// Returns the change in logical pixels from the current device pixel

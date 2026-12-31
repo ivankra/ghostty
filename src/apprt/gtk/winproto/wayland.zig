@@ -23,6 +23,8 @@ const ApprtWindow = @import("../class/window.zig").Window;
 const GlobalShortcuts = @import("../class/global_shortcuts.zig").GlobalShortcuts;
 const BlurRegion = @import("BlurRegion.zig");
 const gtk_version = @import("../gtk_version.zig");
+const interpose = @import("../interpose.zig");
+const step_resize = @import("../step_resize.zig");
 
 const log = std.log.scoped(.winproto_wayland);
 
@@ -137,6 +139,10 @@ pub const Window = struct {
 
     blur_region: BlurRegion = .empty,
 
+    /// Whether the window was snapped to the grid since window-step-resize
+    /// was last turned on.
+    snapped: bool = false,
+
     pub fn init(
         alloc: Allocator,
         app: *App,
@@ -224,6 +230,29 @@ pub const Window = struct {
         self.syncBlur() catch |err| {
             log.err("failed to sync blur={}", .{err});
         };
+    }
+
+    /// Compositors know nothing of resize increments, so window-step-resize
+    /// rounds interactive resizes in `snapToCells`. This only snaps the window
+    /// to the grid once, as soon as its increments are known: for a new
+    /// window, or with the option turned on.
+    pub fn syncResizeIncrements(self: *Window) void {
+        const window = self.apprt_window;
+        if (!step_resize.enabled(window)) {
+            self.snapped = false;
+            return;
+        }
+        if (self.snapped) return;
+
+        // A window that isn't floating snaps once it is.
+        const gdk_surface = window.as(gtk.Native).getSurface() orelse return;
+        const toplevel = gobject.ext.cast(gdk.Toplevel, gdk_surface) orelse return;
+        const state = toplevel.getState();
+        if (state.maximized or state.fullscreen or state.tiled) return;
+
+        const origin = (step_resize.increments(window) orelse return).origin;
+        self.snapped = true;
+        window.requestSize(origin[0], origin[1]);
     }
 
     pub fn syncAppearance(self: *Window) !void {
@@ -512,4 +541,139 @@ fn resolveQuickTerminalMonitor(
         first.unref();
         return null;
     };
+}
+
+/// For window-step-resize, we round xdg_toplevel configure sizes down to
+/// whole cells before GTK sees them, as xdg-shell allows for floating
+/// windows. This wraps the configure handler of the listener GTK adds. Only
+/// GTK creates xdg_toplevels in our process, so its listener data is always
+/// the toplevel's GdkSurface.
+export fn wl_proxy_add_listener(
+    proxy: *wl.Proxy,
+    implementation: [*]const ?*const anyopaque,
+    data: ?*anyopaque,
+) callconv(.c) c_int {
+    const real = interpose.next(*const fn (
+        *wl.Proxy,
+        [*]const ?*const anyopaque,
+        ?*anyopaque,
+    ) callconv(.c) c_int, "wl_proxy_add_listener");
+
+    if (!std.mem.eql(u8, std.mem.span(wl_proxy_get_class(proxy)), "xdg_toplevel"))
+        return real(proxy, implementation, data);
+
+    // Event count by version: configure and close, then configure_bounds
+    // (v4) and wm_capabilities (v5). Leave unknown versions alone.
+    const events: usize = switch (proxy.getVersion()) {
+        1...3 => 2,
+        4 => 3,
+        5...7 => 4,
+        else => return real(proxy, implementation, data),
+    };
+    @memcpy(toplevel_listener[0..events], implementation[0..events]);
+    gtk_configure = @ptrCast(@alignCast(implementation[0]));
+    toplevel_listener[0] = @ptrCast(&configureToplevel);
+    return real(proxy, &toplevel_listener, data);
+}
+
+const ConfigureFn = *const fn (
+    ?*anyopaque,
+    *anyopaque,
+    i32,
+    i32,
+    *const wl.Array,
+) callconv(.c) void;
+
+extern fn wl_proxy_get_class(proxy: *wl.Proxy) [*:0]const u8;
+
+var gtk_configure: ?ConfigureFn = null;
+var toplevel_listener: [4]?*const anyopaque = @splat(null);
+
+// xdg_toplevel states; xdg-shell isn't among our generated protocols. Later
+// versions add suspended and constrained_*, which leave a window floating.
+const state_maximized: u32 = 1;
+const state_fullscreen: u32 = 2;
+const state_resizing: u32 = 3;
+const state_tiled_left: u32 = 5;
+const state_tiled_bottom: u32 = 8;
+
+/// The window in an interactive resize, and its resize increments at the
+/// start of it. Only one window is resized interactively at a time.
+var resize: ?struct {
+    surface: *gdk.Surface,
+    increments: step_resize.Increments,
+} = null;
+
+fn configureToplevel(
+    data: ?*anyopaque,
+    toplevel: *anyopaque,
+    width: i32,
+    height: i32,
+    states: *const wl.Array,
+) callconv(.c) void {
+    var w = width;
+    var h = height;
+    snapToCells(data, states.slice(u32), &w, &h);
+    gtk_configure.?(data, toplevel, w, h, states);
+}
+
+fn snapToCells(data: ?*anyopaque, states: []const u32, width: *i32, height: *i32) void {
+    const gdk_surface: *gdk.Surface = @ptrCast(@alignCast(data orelse return));
+
+    // Only interactive resizes, and the configure ending one, of floating
+    // windows.
+    var resizing = false;
+    var floating = true;
+    for (states) |state| switch (state) {
+        state_maximized, state_fullscreen, state_tiled_left...state_tiled_bottom => floating = false,
+        state_resizing => resizing = true,
+        else => {},
+    };
+    const ongoing: ?step_resize.Increments = if (resize) |r|
+        if (r.surface == gdk_surface) r.increments else null
+    else
+        null;
+    if (ongoing != null and !resizing) resize = null;
+    if (!floating or width.* <= 0 or height.* <= 0) return;
+    if (!resizing and ongoing == null) return;
+
+    const window = gobject.ext.cast(
+        ApprtWindow,
+        gtk.Native.getForSurface(gdk_surface) orelse return,
+    ) orelse return;
+    const inc = ongoing orelse step_resize.increments(window) orelse return;
+    if (resizing) resize = .{ .surface = gdk_surface, .increments = inc };
+
+    // GTK keeps the window at least at its minimum size, and the minimum
+    // height can depend on the width (e.g. a wrapping header bar).
+    const widget = window.as(gtk.Widget);
+    const scale = gdk_surface.getScale();
+    var min_width: c_int = 0;
+    var min_height: c_int = 0;
+    widget.measure(.horizontal, -1, &min_width, null, null, null);
+    width.* = snapAxis(width.*, inc.origin[0], min_width, inc.cell[0], scale);
+    widget.measure(.vertical, width.*, &min_height, null, null, null);
+    height.* = snapAxis(height.*, inc.origin[1], min_height, inc.cell[1], scale);
+}
+
+/// Steps from `origin` in whole cells (device pixels / scale), like macOS's
+/// contentResizeIncrements, never exceeding `proposed` (logical pixels). GTK
+/// won't shrink the window below `min`, which would leave it off the grid, so
+/// stop at the smallest step at or above `min` instead.
+fn snapAxis(proposed: i32, origin: i32, min: i32, cell: u32, scale: f64) i32 {
+    const cell_logical = @as(f64, @floatFromInt(cell)) / scale;
+    if (cell == 0 or origin <= 0 or @as(f64, @floatFromInt(proposed)) < cell_logical) return proposed;
+
+    // Step in the fewest cells that make a whole logical length, e.g. two of
+    // an odd cell size at scale 2, so that every step stays on the grid.
+    var cells: f64 = 1;
+    while (cells <= 8) : (cells += 1) {
+        const len = cells * cell_logical;
+        if (@abs(len - @round(len)) < 1e-6) break;
+    } else cells = 1;
+    const inc = cells * cell_logical;
+    const down = @floor(@as(f64, @floatFromInt(proposed - origin)) / inc);
+    const up = @ceil(@as(f64, @floatFromInt(min - origin)) / inc - 1e-6);
+    const step = origin + @as(i32, @intFromFloat(@ceil(@max(down, up) * inc - 1e-6)));
+    return if (down >= up) @min(proposed, step) else step;
 }

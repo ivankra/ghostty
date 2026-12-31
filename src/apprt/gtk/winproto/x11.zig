@@ -17,6 +17,8 @@ const Config = @import("../../../config.zig").Config;
 const ApprtWindow = @import("../class/window.zig").Window;
 const GlobalShortcuts = @import("../class/global_shortcuts.zig").GlobalShortcuts;
 const BlurRegion = @import("BlurRegion.zig");
+const interpose = @import("../interpose.zig");
+const step_resize = @import("../step_resize.zig");
 
 const log = std.log.scoped(.gtk_x11);
 
@@ -177,9 +179,15 @@ pub const Window = struct {
     app: *App,
     apprt_window: *ApprtWindow,
     x11_surface: *gdk_x11.X11Surface,
+    /// Outlives x11_surface, which is destroyed on unrealize, before deinit.
+    xid: c.Window,
     alloc: Allocator,
 
     blur_region: BlurRegion = .empty,
+
+    /// The resize increments (window-step-resize) in WM_NORMAL_HINTS, without
+    /// client-side shadows. See `computeResizeIncrements`.
+    increments: ?step_resize.Increments = null,
 
     // Cache last applied values to avoid redundant X11 property updates.
     // Redundant property updates seem to cause some visual glitches
@@ -204,17 +212,76 @@ pub const Window = struct {
             .alloc = alloc,
             .apprt_window = apprt_window,
             .x11_surface = x11_surface,
+            .xid = x11_surface.getXid(),
         };
     }
 
     pub fn deinit(self: *Window) void {
         self.blur_region.deinit(self.alloc);
+        _ = resize_increments.remove(self.xid);
     }
 
     pub fn resizeEvent(self: *Window) !void {
+        // Client-side shadows come and go with maximizing.
+        self.syncResizeIncrements();
+
         // The blur region must update with window resizes
         self.syncBlur() catch |err| {
             log.err("failed to sync blur={}", .{err});
+        };
+    }
+
+    /// Apply window-step-resize (see step_resize.zig) as WM_NORMAL_HINTS
+    /// resize increments, which the window manager steps by.
+    pub fn syncResizeIncrements(self: *Window) void {
+        const gdk_surface = self.apprt_window.as(gtk.Native).getSurface() orelse return;
+        const old = resize_increments.get(self.xid);
+        const new = self.computeResizeIncrements(gdk_surface);
+        if (std.meta.eql(old, new)) return;
+
+        if (new) |v| {
+            resize_increments.put(std.heap.c_allocator, self.xid, v) catch return;
+        } else {
+            _ = resize_increments.remove(self.xid);
+        }
+
+        // GDK rewrites WM_NORMAL_HINTS on layout, adding ours (see below).
+        gdk_surface.requestLayout();
+    }
+
+    fn computeResizeIncrements(self: *Window, gdk_surface: *gdk.Surface) ?ResizeIncrements {
+        if (!step_resize.enabled(self.apprt_window)) {
+            self.increments = null;
+            return null;
+        }
+
+        // WMs apply new hints right away, rounding the window down onto them.
+        // New hints (a new window, or the option turned on) snap it to the
+        // grid once. After that, only change them with the cell size, and
+        // then through the window's current size, so that it stays put.
+        // Like macOS, it then steps in cells from there rather than
+        // re-snapping to the grid, e.g. when the tab bar appears.
+        // Note: Mutter/KWin shrink CSD windows on unmaximize; we could drop
+        // the hints while maximized and re-add them on a timer to fix that.
+        const widget = self.apprt_window.as(gtk.Widget);
+        const scale = gdk_surface.getScaleFactor();
+        // Unknown until the active surface has a size, e.g. in a new split.
+        if (step_resize.increments(self.apprt_window)) |new| {
+            if (self.increments) |old| {
+                if (!std.mem.eql(u32, &old.cell, &new.cell)) self.increments = new.through(.{
+                    widget.getWidth() * scale,
+                    widget.getHeight() * scale,
+                });
+            } else self.increments = new;
+        }
+        const inc = self.increments orelse return null;
+
+        // The X window also holds any client-side shadows.
+        return .{
+            .base_width = inc.base[0] + (gdk_surface.getWidth() - widget.getWidth()) * scale,
+            .base_height = inc.base[1] + (gdk_surface.getHeight() - widget.getHeight()) * scale,
+            .width_inc = @intCast(inc.cell[0]),
+            .height_inc = @intCast(inc.cell[1]),
         };
     }
 
@@ -426,6 +493,41 @@ pub const Window = struct {
         if (status == 0) return error.RequestFailed;
     }
 };
+
+/// WM_NORMAL_HINTS base size and resize increment, in pixels.
+const ResizeIncrements = struct {
+    base_width: c_int,
+    base_height: c_int,
+    width_inc: c_int,
+    height_inc: c_int,
+};
+
+/// Our windows' resize increments by XID. GTK main thread only.
+var resize_increments: std.AutoHashMapUnmanaged(c.Window, ResizeIncrements) = .empty;
+
+/// Adds our resize increments to GDK's WM_NORMAL_HINTS. GDK rewrites the
+/// whole property on nearly every layout, so ours can't be set separately.
+export fn XSetWMNormalHints(
+    display: ?*c.Display,
+    window: c.Window,
+    hints: *const c.XSizeHints,
+) callconv(.c) void {
+    var merged = hints.*;
+    if (resize_increments.get(window)) |inc| {
+        merged.flags |= c.PResizeInc | c.PBaseSize;
+        merged.width_inc = inc.width_inc;
+        merged.height_inc = inc.height_inc;
+        merged.base_width = inc.base_width;
+        merged.base_height = inc.base_height;
+    }
+
+    const real = interpose.next(*const fn (
+        ?*c.Display,
+        c.Window,
+        *const c.XSizeHints,
+    ) callconv(.c) void, "XSetWMNormalHints");
+    real(display, window, &merged);
+}
 
 const X11Error = error{
     RequestFailed,
